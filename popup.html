@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>邦布游戏豆包抓取器</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="header">
+    <div class="header-left">
+      <div class="logo"><img src="icons/icon.svg" alt=""></div>
+      <div>
+        <div class="title">邦布游戏豆包抓取器</div>
+        <div class="stats" id="stats">正在读取…</div>
+      </div>
+    </div>
+    <button class="icon-btn" id="refreshBtn" title="刷新列表">↻</button>
+  </header>
+
+  <div class="toolbar">
+    <div class="toolbar-row">
+      <div class="tabs" id="typeTabs">
+        <button class="tab active" data-type="all">全部</button>
+        <button class="tab" data-type="image">图片</button>
+        <button class="tab" data-type="video">视频</button>
+      </div>
+      <select id="minSize" title="按文件大小过滤">
+        <option value="0">不限大小</option>
+        <option value="10240" selected>≥ 10KB</option>
+        <option value="102400">≥ 100KB</option>
+        <option value="1048576">≥ 1MB</option>
+      </select>
+    </div>
+    <div class="toolbar-row toolbar-filters">
+      <label class="switch">
+        <input type="checkbox" id="onlyUnwatermarked" checked>
+        <span>仅无水印</span>
+      </label>
+      <label class="switch">
+        <input type="checkbox" id="onlyDoubao" checked>
+        <span>仅豆包来源</span>
+      </label>
+      <span class="hint">点卡片放大预览</span>
+    </div>
+  </div>
+
+  <!-- 滚动模块 -->
+  <div class="scroll" id="scroll">
+    <main class="list" id="list"></main>
+
+    <div class="empty" id="empty">
+      <div class="empty-icon">🖼️</div>
+      <div class="empty-title" id="emptyTitle">还没有抓到媒体</div>
+      <div class="empty-desc" id="emptyDesc">打开豆包网页版，正常对话或让豆包生成图片 / 视频，资源会自动出现在这里。</div>
+      <button class="link-btn" id="emptyAction" hidden></button>
+    </div>
+  </div>
+
+  <footer class="footer">
+    <button class="btn" id="clearBtn">清空</button>
+    <button class="btn primary" id="downloadAllBtn">下载全部</button>
+  </footer>
+
+  <!-- 放大预览灯箱 -->
+  <div class="lightbox" id="lightbox" aria-hidden="true">
+    <div class="lightbox-backdrop" id="lbBackdrop"></div>
+    <div class="lightbox-panel" role="dialog" aria-modal="true" aria-label="媒体预览">
+      <div class="lb-stage" id="lbStage"></div>
+      <div class="lb-info">
+        <div class="lb-title" id="lbTitle"></div>
+        <div class="lb-sub" id="lbSub"></div>
+        <div class="lb-actions">
+          <button class="btn primary lb-btn" id="lbDownload">下载</button>
+          <button class="btn lb-btn" id="lbOpen">新标签打开</button>
+          <button class="btn lb-btn" id="lbClose">关闭</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
