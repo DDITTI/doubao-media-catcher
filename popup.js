@@ -1,17 +1,24 @@
 'use strict';
 
 const STORAGE_KEY = 'db_media_items';
+const SORT_KEY = 'db_sort_dir';
+const FLOAT_KEY = 'db_float_enabled'; // 豆包页面悬浮窗开关（默认开）
+const PAGE_SIZE = 10; // 首屏只渲染 10 条，滚到底部再加载下一批
 
 let allItems = [];
 let filterType = 'all';
 let minSize = 10240;
 let onlyDoubao = true;
 let onlyUnwatermarked = true;
+let sortDir = 'desc'; // 'desc' 最新在前 / 'asc' 最早在前
 let lightboxItem = null;
+let currentList = []; // 当前筛选+排序后的完整列表
+let renderedCount = 0; // 已渲染到列表里的条数
 
 // ---------- DOM ----------
 const scrollEl = document.getElementById('scroll');
 const listEl = document.getElementById('list');
+const listMoreEl = document.getElementById('listMore');
 const emptyEl = document.getElementById('empty');
 const emptyTitleEl = document.getElementById('emptyTitle');
 const emptyDescEl = document.getElementById('emptyDesc');
@@ -22,6 +29,8 @@ const typeTabs = document.getElementById('typeTabs');
 const minSizeSel = document.getElementById('minSize');
 const onlyDoubaoCk = document.getElementById('onlyDoubao');
 const onlyUnwatermarkedCk = document.getElementById('onlyUnwatermarked');
+const floatToggleCk = document.getElementById('floatToggle');
+const sortBtn = document.getElementById('sortBtn');
 const refreshBtn = document.getElementById('refreshBtn');
 const clearBtn = document.getElementById('clearBtn');
 const downloadAllBtn = document.getElementById('downloadAllBtn');
@@ -102,12 +111,14 @@ function visibleItems() {
     if (minSize > 0 && it.size && it.size < minSize) return false;
     return true;
   });
-  // 无水印排前面，其余按时间倒序
+  // 按时间排序：sortDir=desc 最新在前 / asc 最早在前；同一毫秒用 DOM 顺序兜底
+  const dir = sortDir === 'asc' ? 1 : -1;
   list.sort((a, b) => {
-    const ua = a.unwatermarked === true ? 1 : 0;
-    const ub = b.unwatermarked === true ? 1 : 0;
-    if (ua !== ub) return ub - ua;
-    return (b.ts || 0) - (a.ts || 0);
+    const dt = (a.ts || 0) - (b.ts || 0);
+    if (dt !== 0) return dt * dir;
+    const dord = (a.domOrder || 0) - (b.domOrder || 0);
+    if (dord !== 0) return dord * dir;
+    return 0;
   });
   return list;
 }
@@ -223,12 +234,18 @@ function buildCard(it) {
 
   preview.addEventListener('click', () => openLightbox(it));
 
-  // 卡片信息
+  // 卡片信息：优先显示对话相关的标题（用户提问 / 会话标题），没有才退回文件名
   const body = el('div', 'card-body');
 
-  const displayName = it.title || fileNameFromUrl(it.url);
+  const displayName = it.title || it.conv || fileNameFromUrl(it.url);
   const name = el('div', 'card-name', displayName);
-  name.title = it.title || it.url;
+  name.title = [it.title, it.conv ? '对话：' + it.conv : '', it.url].filter(Boolean).join('\n');
+
+  if (it.conv && it.conv !== displayName) {
+    const convEl = el('div', 'card-conv', '对话：' + it.conv);
+    convEl.title = '所属对话：' + it.conv;
+    body.appendChild(convEl);
+  }
 
   const metaParts = [];
   if (it.width && it.height) metaParts.push(`${it.width}×${it.height}`);
@@ -261,7 +278,7 @@ function buildCard(it) {
   actions.appendChild(prevBtn);
   actions.appendChild(dlBtn);
 
-  body.appendChild(name);
+  body.insertBefore(name, body.firstChild);
   body.appendChild(meta);
   body.appendChild(actions);
 
@@ -271,16 +288,66 @@ function buildCard(it) {
 }
 
 // ---------- render ----------
-function render() {
-  const visible = visibleItems();
+function updateListMore() {
+  if (!listMoreEl) return;
+  const total = currentList.length;
+  if (!total) {
+    listMoreEl.hidden = true;
+    listMoreEl.textContent = '';
+    return;
+  }
+  listMoreEl.hidden = false;
+  if (renderedCount >= total) {
+    listMoreEl.textContent = `已显示全部 ${total} 条`;
+    listMoreEl.classList.remove('can-click');
+  } else {
+    listMoreEl.textContent = `已显示 ${renderedCount} / ${total} 条 · 向下滚动加载更多`;
+    listMoreEl.classList.add('can-click');
+  }
+}
+
+// 追加下一批（每次 PAGE_SIZE 条），返回是否还有追加
+function appendNextPage() {
+  if (renderedCount >= currentList.length) {
+    updateListMore();
+    return false;
+  }
+  const end = Math.min(renderedCount + PAGE_SIZE, currentList.length);
+  const frag = document.createDocumentFragment();
+  for (let i = renderedCount; i < end; i++) frag.appendChild(buildCard(currentList[i]));
+  listEl.appendChild(frag);
+  renderedCount = end;
+  updateListMore();
+  return true;
+}
+
+// 内容不足以撑出滚动条时自动再加载一批，避免「滚不到底」
+function fillViewport() {
+  let guard = 0;
+  while (
+    renderedCount < currentList.length &&
+    scrollEl.scrollHeight <= scrollEl.clientHeight + 20 &&
+    guard < 50
+  ) {
+    if (!appendNextPage()) break;
+    guard++;
+  }
+}
+
+function render(reset = true) {
+  if (reset) renderedCount = 0;
+
+  currentList = visibleItems();
   const imgCount = allItems.filter(i => i.type === 'image').length;
   const vidCount = allItems.filter(i => i.type === 'video').length;
   const unwmCount = allItems.filter(i => i.unwatermarked === true).length;
-  statsEl.textContent = `无水印 ${unwmCount} · 图片 ${imgCount} · 视频 ${vidCount} · 显示 ${visible.length}`;
+  statsEl.textContent = `无水印 ${unwmCount} · 图片 ${imgCount} · 视频 ${vidCount} · 显示 ${currentList.length}`;
 
   while (listEl.firstChild) listEl.removeChild(listEl.firstChild);
 
-  if (!visible.length) {
+  if (!currentList.length) {
+    renderedCount = 0;
+    updateListMore();
     emptyEl.classList.add('show');
     listEl.style.display = 'none';
     downloadAllBtn.disabled = true;
@@ -304,9 +371,15 @@ function render() {
   listEl.style.display = 'grid';
   downloadAllBtn.disabled = false;
 
+  // 数据刷新时保留已加载条数（至少首屏 PAGE_SIZE 条），筛选/排序切换时回到 10 条；不能超过列表总数
+  renderedCount = reset
+    ? Math.min(PAGE_SIZE, currentList.length)
+    : Math.min(currentList.length, Math.max(PAGE_SIZE, renderedCount || PAGE_SIZE));
   const frag = document.createDocumentFragment();
-  visible.forEach(it => frag.appendChild(buildCard(it)));
+  for (let i = 0; i < renderedCount; i++) frag.appendChild(buildCard(currentList[i]));
   listEl.appendChild(frag);
+  updateListMore();
+  fillViewport();
 }
 
 // ---------- lightbox ----------
@@ -342,8 +415,8 @@ function openLightbox(it) {
     lbStageEl.appendChild(v);
   }
 
-  lbTitleEl.textContent = it.title || fileNameFromUrl(it.url);
-  lbTitleEl.title = it.title || it.url;
+  lbTitleEl.textContent = it.title || it.conv || fileNameFromUrl(it.url);
+  lbTitleEl.title = [it.title, it.conv ? '对话：' + it.conv : '', it.url].filter(Boolean).join('\n');
 
   while (lbSubEl.firstChild) lbSubEl.removeChild(lbSubEl.firstChild);
   lbSubEl.appendChild(makeTag(it.type === 'video' ? '视频' : '图片', it.type === 'video' ? 'video' : ''));
@@ -351,6 +424,11 @@ function openLightbox(it) {
     lbSubEl.appendChild(makeTag('无水印', 'ok'));
   } else if (it.watermarked === true) {
     lbSubEl.appendChild(makeTag('含 AI 水印', 'wm'));
+  }
+  if (it.conv) {
+    const convEl = el('span', 'lb-conv', '对话：' + it.conv);
+    convEl.title = '所属对话：' + it.conv;
+    lbSubEl.appendChild(convEl);
   }
   if (it.width && it.height) lbSubEl.appendChild(el('span', '', `${it.width}×${it.height}`));
   const sizeText = fmtSize(it.size);
@@ -405,6 +483,26 @@ lbDownloadBtn.addEventListener('click', async () => {
   }, 1400);
 });
 
+// 下载文件名：用对话相关的标题/会话标题，去掉非法字符
+function sanitizeName(s) {
+  return String(s || '')
+    .replace(/[\\/:*?"<>|\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[. ]+$/g, '')
+    .slice(0, 36)
+    .trim();
+}
+
+function fileNameFor(it, index) {
+  const title = sanitizeName(it.title);
+  const conv = sanitizeName(it.conv);
+  let base = title || conv;
+  if (!base) base = Date.now().toString(36);
+  if (index) base += '-' + index;
+  return base;
+}
+
 // ---------- download ----------
 async function downloadOne(it, index) {
   if (it.ext === 'm3u8') {
@@ -412,9 +510,7 @@ async function downloadOne(it, index) {
     return false;
   }
   const ext = it.ext || (it.type === 'video' ? 'mp4' : 'png');
-  const stamp = Date.now().toString(36);
-  const suffix = index ? `-${index}` : '';
-  const filename = `doubao-media/${stamp}${suffix}.${ext}`;
+  const filename = `doubao-media/${fileNameFor(it, index)}.${ext}`;
   try {
     await chrome.downloads.download({ url: it.url, filename, saveAs: false });
     return true;
@@ -473,13 +569,52 @@ onlyUnwatermarkedCk.addEventListener('change', () => {
   renderFromTop();
 });
 
+// 豆包页面悬浮窗开关：立即写入存储，豆包页面里的悬浮按钮会实时隐藏 / 显示
+if (floatToggleCk) {
+  floatToggleCk.addEventListener('change', () => {
+    const on = floatToggleCk.checked;
+    try { chrome.storage.local.set({ [FLOAT_KEY]: on }); } catch (e) {}
+    toast(on ? '已开启豆包页面悬浮窗' : '已关闭豆包页面悬浮窗');
+  });
+}
+
 emptyActionEl.addEventListener('click', () => {
   onlyUnwatermarked = false;
   onlyUnwatermarkedCk.checked = false;
   renderFromTop();
 });
 
+function updateSortBtn() {
+  if (!sortBtn) return;
+  sortBtn.textContent = sortDir === 'asc' ? '时间 ↑ 最早' : '时间 ↓ 最新';
+  sortBtn.title = sortDir === 'asc'
+    ? '当前：按时间从早到晚，点击切换为最新在前'
+    : '当前：按时间从新到旧，点击切换为最早在前';
+}
+
+sortBtn.addEventListener('click', () => {
+  sortDir = sortDir === 'asc' ? 'desc' : 'asc';
+  updateSortBtn();
+  try { chrome.storage.local.set({ [SORT_KEY]: sortDir }); } catch (e) {}
+  renderFromTop();
+  toast(sortDir === 'asc' ? '已按时间排序：最早在前' : '已按时间排序：最新在前');
+});
+
 refreshBtn.addEventListener('click', loadData);
+
+// 滚动到底部时继续加载下一批
+scrollEl.addEventListener('scroll', () => {
+  if (renderedCount >= currentList.length) return;
+  if (scrollEl.scrollTop + scrollEl.clientHeight >= scrollEl.scrollHeight - 80) {
+    appendNextPage();
+  }
+}, { passive: true });
+
+if (listMoreEl) {
+  listMoreEl.addEventListener('click', () => {
+    if (renderedCount < currentList.length) appendNextPage();
+  });
+}
 
 clearBtn.addEventListener('click', async () => {
   allItems = [];
@@ -492,9 +627,14 @@ clearBtn.addEventListener('click', async () => {
 downloadAllBtn.addEventListener('click', downloadAll);
 
 // ---------- data ----------
+updateSortBtn();
+
 function loadData() {
-  chrome.storage.local.get(STORAGE_KEY).then(d => {
+  chrome.storage.local.get([STORAGE_KEY, SORT_KEY, FLOAT_KEY]).then(d => {
     allItems = Array.isArray(d[STORAGE_KEY]) ? d[STORAGE_KEY] : [];
+    if (d[SORT_KEY] === 'asc' || d[SORT_KEY] === 'desc') sortDir = d[SORT_KEY];
+    if (floatToggleCk) floatToggleCk.checked = d[FLOAT_KEY] !== false;
+    updateSortBtn();
     render();
   }).catch(() => {
     allItems = [];
@@ -505,7 +645,7 @@ function loadData() {
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && changes[STORAGE_KEY]) {
     allItems = changes[STORAGE_KEY].newValue || [];
-    render();
+    render(false);
   }
 });
 

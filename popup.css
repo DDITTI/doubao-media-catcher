@@ -164,6 +164,27 @@ body {
   cursor: pointer;
 }
 
+/* 时间排序切换按钮 */
+.sort-btn {
+  margin-left: auto;
+  border: 1px solid var(--border);
+  background: #fff;
+  color: var(--text-2);
+  border-radius: 7px;
+  font-size: 11px;
+  padding: 4px 9px;
+  line-height: 1.2;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all .15s;
+  flex-shrink: 0;
+}
+.sort-btn:hover {
+  color: var(--brand);
+  border-color: #c9d6ff;
+  background: #f0f4ff;
+}
+
 #minSize {
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -374,6 +395,20 @@ body {
   text-overflow: ellipsis;
 }
 
+.card-conv {
+  align-self: flex-start;
+  max-width: 100%;
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--brand);
+  background: #f1f5ff;
+  border-radius: 4px;
+  padding: 0 5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .card-meta {
   font-size: 10px;
   line-height: 1.5;
@@ -422,6 +457,23 @@ body {
 .mini-btn:disabled {
   opacity: .55;
   cursor: default;
+}
+
+/* ---------- load more ---------- */
+.list-more {
+  margin: 10px 0 2px;
+  padding: 8px 0;
+  text-align: center;
+  font-size: 11px;
+  color: var(--text-3);
+  user-select: none;
+}
+.list-more.can-click {
+  cursor: pointer;
+  color: var(--brand);
+}
+.list-more.can-click:hover {
+  color: var(--brand-hover);
 }
 
 /* ---------- empty ---------- */
@@ -599,6 +651,17 @@ body {
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+}
+.lb-conv {
+  max-width: 100%;
+  color: var(--brand);
+  background: #eef3ff;
+  border-radius: 4px;
+  padding: 0 6px;
+  line-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .lb-actions {
   display: flex;

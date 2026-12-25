@@ -1,4 +1,4 @@
-// 邦布游戏豆包抓取器 - background service worker
+// 邦布游侠豆包抓取器 - background service worker
 // 负责：
 //   1) webRequest 监听，识别图片 / 视频响应
 //   2) 接收页面 hook 传来的无水印原图、带水印 URL、fallback_api
@@ -45,6 +45,10 @@ function typeFromExt(ext) {
   return '';
 }
 
+function titleRank(src) {
+  return src === 'dom' ? 3 : src === 'json' ? 2 : src === 'prompt' ? 1 : 0;
+}
+
 function push(item) {
   if (!item || !item.url) return;
   buffer.push(item);
@@ -78,8 +82,22 @@ async function flush() {
       if (it.unwatermarked === true) old.watermarked = false;
       else if (it.watermarked === true && old.unwatermarked !== true) old.watermarked = true;
       if (it.from === 'video-api') old.from = 'video-api';
+
+      // 标题：优先级 dom(关联到具体消息) > json(接口字段) > prompt(抓取时的最新提问)
+      const r = titleRank(it.titleSrc);
+      const ro = titleRank(old.titleSrc);
+      if (it.title && (!old.title || r >= ro)) {
+        old.title = it.title;
+        old.titleSrc = it.titleSrc || '';
+      }
+      if (it.conv && (!old.conv || r >= ro)) old.conv = it.conv;
+      // 接口里带真实创建时间时，以它为准（用于时间排序）
+      if (it.dataTs && it.ts) old.ts = it.ts;
+      if (it.domOrder != null && old.domOrder == null) old.domOrder = it.domOrder;
     } else {
-      map.set(it.url, it);
+      const fresh = Object.assign({}, it);
+      if (!fresh.ts) fresh.ts = Date.now();
+      map.set(it.url, fresh);
     }
   }
 
@@ -108,7 +126,7 @@ function videoApiKey(fallbackApi) {
   }
 }
 
-async function parseVideoPayload(payload) {
+async function parseVideoPayload(payload, hint) {
   if (!payload || typeof payload !== 'object') return null;
   const videoInfo = payload.video_info || (payload.data && payload.data.video_info) || payload;
   const data = (videoInfo && videoInfo.data) || videoInfo || {};
@@ -151,7 +169,7 @@ async function parseVideoPayload(payload) {
   const width = num(best.vwidth || best.width || data.vwidth || data.width);
   const height = num(best.vheight || best.height || data.vheight || data.height);
 
-  return {
+  const item = {
     url: videoUrl,
     type: 'video',
     size: 0,
@@ -163,11 +181,18 @@ async function parseVideoPayload(payload) {
     initiator: 'https://www.doubao.com/',
     from: 'video-api',
     unwatermarked: true,
-    ts: Date.now(),
+    // 时间取首次发现 fallback_api 的时刻（对话发生时刻），而不是无水印地址解析完成的时刻，
+    // 否则多个视频异步解析完成顺序不同，按时间排序会乱
+    ts: (hint && hint.ts) || (hint && hint.seenAt) || Date.now(),
   };
+  if (hint && hint.dataTs) item.dataTs = true;
+  if (hint && hint.title) { item.title = hint.title; item.titleSrc = hint.titleSrc || 'json'; }
+  if (hint && hint.conv) item.conv = hint.conv;
+  if (hint && hint.seenAt) item.seenAt = hint.seenAt;
+  return item;
 }
 
-async function resolveVideo(fallbackApi) {
+async function resolveVideo(fallbackApi, hint) {
   if (!fallbackApi || typeof fallbackApi !== 'string') return null;
   fallbackApi = fallbackApi
     .replace(/\\u0026/g, '&')
@@ -206,7 +231,7 @@ async function resolveVideo(fallbackApi) {
     const res = await fetch(apiUrl, { credentials: 'omit' });
     if (!res.ok) return null;
     const payload = await res.json();
-    const item = await parseVideoPayload(payload);
+    const item = await parseVideoPayload(payload, hint || { seenAt: Date.now() });
     if (item) {
       resolvedVideoKeys.add(key);
       return item;
@@ -274,38 +299,108 @@ chrome.webRequest.onCompleted.addListener(
 );
 
 // ============================================================
-// 2. 接收页面 hook 传来的数据
+// 2. 接收页面 hook 传来的数据（以及悬浮窗的打开弹窗请求）
 // ============================================================
+const POPUP_PAGE_URL = chrome.runtime.getURL('popup.html');
+
+// 悬浮窗点击 → 打开插件弹窗：
+//   1) 优先打开扩展工具栏弹窗（Chromium 127+ 允许扩展内调用 chrome.action.openPopup）
+//   2) 已经开着独立弹窗窗口就聚焦它
+//   3) 都不行就开一个 440×672 的独立小窗展示弹窗页面（贴着豆包窗口右上角弹出）
+async function openCatcherPopup(sender) {
+  try {
+    if (chrome.action && typeof chrome.action.openPopup === 'function') {
+      await chrome.action.openPopup();
+      return { ok: true, via: 'action' };
+    }
+  } catch (e) {
+    // 没有用户手势 / 浏览器不支持时走下面的兜底
+  }
+  try {
+    const wins = await chrome.windows.getAll({ populate: true, windowTypes: ['popup'] });
+    for (const w of wins) {
+      const hit = (w.tabs || []).some((t) => (t.url || '').startsWith(POPUP_PAGE_URL));
+      if (hit) {
+        await chrome.windows.update(w.id, { focused: true });
+        return { ok: true, via: 'focus' };
+      }
+    }
+  } catch (e) {
+    // ignore
+  }
+  try {
+    const opts = { url: POPUP_PAGE_URL, type: 'popup', width: 440, height: 672, focused: true };
+    try {
+      const tab = sender && sender.tab;
+      if (tab && tab.windowId != null) {
+        const w = await chrome.windows.get(tab.windowId);
+        if (w && typeof w.left === 'number' && typeof w.top === 'number') {
+          opts.left = Math.max(0, w.left + w.width - 456);
+          opts.top = Math.max(0, w.top + 64);
+        }
+      }
+    } catch (e) {
+      // 定位失败就让浏览器自己决定位置
+    }
+    await chrome.windows.create(opts);
+    return { ok: true, via: 'window' };
+  } catch (e) {
+    return { ok: false, error: String(e) };
+  }
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg && msg.type === 'db-open-popup') {
+    openCatcherPopup(sender).then((r) => {
+      try { sendResponse(r); } catch (e) {}
+    });
+    return true;
+  }
   if (!msg || msg.type !== 'media') return;
   const pageUrl = sender && sender.tab ? sender.tab.url || '' : '';
+  const now = Date.now();
+
+  // 页面 hook 附带的对话上下文（标题 / 会话标题 / 创建时间）
+  const ctxOf = (it) => {
+    const o = {};
+    if (it && typeof it === 'object') {
+      if (it.title) { o.title = it.title; o.titleSrc = it.titleSrc || 'prompt'; }
+      if (it.conv) o.conv = it.conv;
+      if (it.ts) { o.ts = it.ts; o.dataTs = !!it.dataTs; }
+      if (it.domOrder != null) o.domOrder = it.domOrder;
+    }
+    return o;
+  };
 
   // 无水印原图（image_ori_raw / image_pre_watermark）
   if (Array.isArray(msg.unwatermarked)) {
-    for (const it of msg.unwatermarked) {
-      const url = typeof it === 'string' ? it : (it && it.url);
+    for (const raw of msg.unwatermarked) {
+      const it = typeof raw === 'string' ? { url: raw } : raw;
+      const url = it && it.url;
       if (!url || !/^https?:\/\//i.test(url)) continue;
-      push({
+      push(Object.assign({
         url,
         type: 'image',
         size: 0,
         ext: extFromUrl(url),
         mime: '',
-        width: (it && it.width) || 0,
-        height: (it && it.height) || 0,
+        width: it.width || 0,
+        height: it.height || 0,
         initiator: pageUrl,
         from: 'json',
         unwatermarked: true,
-        ts: Date.now(),
-      });
+        ts: now,
+      }, ctxOf(it)));
     }
   }
 
   // 明确带水印的版本（image_dld_watermark），标记后默认不展示
   if (Array.isArray(msg.watermarked)) {
-    for (const url of msg.watermarked) {
+    for (const raw of msg.watermarked) {
+      const it = typeof raw === 'string' ? { url: raw } : raw;
+      const url = it && it.url;
       if (!url || !/^https?:\/\//i.test(url)) continue;
-      push({
+      push(Object.assign({
         url,
         type: 'image',
         size: 0,
@@ -314,20 +409,22 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         initiator: pageUrl,
         from: 'json',
         watermarked: true,
-        ts: Date.now(),
-      });
+        ts: now,
+      }, ctxOf(it)));
     }
   }
 
-  // 普通媒体 URL（正则兜底）
+  // 普通媒体 URL（正则兜底 / DOM 扫描）
   if (Array.isArray(msg.urls)) {
-    for (const url of msg.urls) {
-      if (!/^https?:\/\//i.test(url)) continue;
+    for (const raw of msg.urls) {
+      const it = typeof raw === 'string' ? { url: raw } : raw;
+      const url = it && it.url;
+      if (!url || !/^https?:\/\//i.test(url)) continue;
       const ext = extFromUrl(url);
       const type = typeFromExt(ext);
       if (!type) continue;
       if (ext === 'svg' || ext === 'ico') continue;
-      push({
+      push(Object.assign({
         url,
         type,
         size: 0,
@@ -335,15 +432,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         mime: '',
         initiator: pageUrl,
         from: 'hook',
-        ts: Date.now(),
-      });
+        ts: now,
+      }, ctxOf(it)));
     }
   }
 
-  // 视频 fallback_api → 换无水印源
+  // 视频 fallback_api → 换无水印源（用发现时刻作为视频时间，标题优先取接口里的 prompt）
   if (Array.isArray(msg.fallbackApis)) {
-    for (const api of msg.fallbackApis) {
-      resolveVideo(api).then((item) => { if (item) push(item); }).catch(() => {});
+    for (const raw of msg.fallbackApis) {
+      const it = typeof raw === 'string' ? { api: raw } : raw;
+      const api = it && it.api;
+      if (!api) continue;
+      const hint = Object.assign(ctxOf(it), { seenAt: now });
+      resolveVideo(api, hint).then((item) => { if (item) push(item); }).catch(() => {});
     }
   }
 
